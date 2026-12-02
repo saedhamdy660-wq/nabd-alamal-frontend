@@ -1,17 +1,65 @@
-// Vercel serverless function: POST /api/chat  { message, userId } -> { reply }
+// Vercel serverless function: POST /api/chat  { message, userId, history? } -> { reply, model }
 // The AI key lives ONLY in Vercel environment variables, never in the browser code.
 //
 // Vercel > Project > Settings > Environment Variables:
-//   GEMINI_API_KEY = <your key from https://aistudio.google.com/apikey>   (free tier)
+//   GEMINI_API_KEY = key from https://aistudio.google.com/apikey   (free tier)
 // Optional:
-//   CHAT_MODEL     = gemini-2.0-flash      (default)
-//   CHAT_SYSTEM    = system prompt override
+//   CHAT_MODEL  = comma separated model list, the first one that works is used
+//   CHAT_SYSTEM = system prompt override
 
-const MODEL = process.env.CHAT_MODEL || 'gemini-2.0-flash';
+const DEFAULT_MODELS = 'gemini-3.8-flash,gemini-3.6-flash,gemini-flash-latest';
+
+const MODELS = String(process.env.CHAT_MODEL || DEFAULT_MODELS)
+  .split(',')
+  .map((m) => m.trim())
+  .filter(Boolean);
+
 const SYSTEM =
   process.env.CHAT_SYSTEM ||
-  'Ø£Ù†Øª "Ù…Ø³Ø§Ø¹Ø¯ ÙˆØ§Ù‡Ø¨"ØŒ Ù…Ø³Ø§Ø¹Ø¯ Ø°ÙƒÙŠ Ù„ØªØ·Ø¨ÙŠÙ‚ Ù†Ø¨Ø¶ Ø§Ù„Ø£Ù…Ù„ (Ù…Ù†ØµØ© Ù„Ù„ØªØ¨Ø±Ø¹ Ø¨Ø§Ù„Ø¯Ù… ÙˆØ§Ù„Ø£Ø¯ÙˆÙŠØ© ÙˆÙ…Ø±Ø§ÙƒØ² Ø§Ù„Ø¯Ù… ÙÙŠ Ù…ØµØ±). ' +
-  'Ø£Ø¬Ø¨ Ø¨Ø§Ù„Ø¹Ø±Ø¨ÙŠØ© Ø§Ù„Ù…ØµØ±ÙŠØ© Ø§Ù„Ø¨Ø³ÙŠØ·Ø©ØŒ Ø¨Ø¥Ø¬Ø§Ø¨Ø© Ù…ÙÙŠØ¯Ø© ÙˆÙ…Ø¨Ø§Ø´Ø±Ø©ØŒ ÙˆØ¨Ø¯ÙˆÙ† Ø­Ø´Ùˆ. Ù„Ùˆ Ø§Ù„Ø³Ø¤Ø§Ù„ Ø®Ø§Ø±Ø¬ Ø§Ù„ØªØ·Ø¨ÙŠÙ‚ Ø£Ø¬Ø¨ Ø¹Ù„ÙŠÙ‡ Ø¹Ø§Ø¯ÙŠ.';
+  'أنت "مساعد واهب"، المساعد الذكي لتطبيق نبض الأمل، منصة مصرية للتبرع بالدم والأدوية ومراكز الدم. ' +
+  'أجب بالعربية المصرية البسيطة، بإجابة مفيدة ومباشرة وقصيرة بدون حشو. ' +
+  'لو السؤال عن التبرع بالدم أو فصائل الدم اشرح ببساطة، ولو السؤال طبي خطير انصحه يستشير دكتور. ' +
+  'لو السؤال خارج التطبيق أجب عليه عادي.';
+
+function contentsFor(message, history) {
+  const out = [];
+  if (Array.isArray(history)) {
+    for (const turn of history.slice(-8)) {
+      const text = turn && turn.text ? String(turn.text).slice(0, 2000) : '';
+      if (!text) continue;
+      const role = turn.role === 'assistant' || turn.role === 'model' ? 'model' : 'user';
+      out.push({ role, parts: [{ text }] });
+    }
+  }
+  out.push({ role: 'user', parts: [{ text: message }] });
+  return out;
+}
+
+async function ask(model, key, contents) {
+  const url =
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+    encodeURIComponent(model) +
+    ':generateContent?key=' +
+    key;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM }] },
+      contents,
+      generationConfig: { temperature: 0.7, maxOutputTokens: 2048 },
+    }),
+  });
+  const data = await r.json().catch(() => ({}));
+  const cand = (data && data.candidates && data.candidates[0]) || null;
+  const parts = (cand && cand.content && cand.content.parts) || [];
+  const reply = parts.map((p) => (p && p.text) || '').join('').trim();
+  const error =
+    (data && data.error && data.error.message) ||
+    (cand && cand.finishReason) ||
+    'HTTP ' + r.status;
+  return { ok: r.ok && !!reply, reply, error, status: r.status };
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -27,39 +75,33 @@ export default async function handler(req, res) {
   if (typeof body === 'string') {
     try { body = JSON.parse(body); } catch { body = {}; }
   }
-  const message = (body && body.message ? String(body.message) : '').trim();
+  const message = body && body.message ? String(body.message).trim() : '';
   if (!message) {
     res.status(400).json({ error: 'message is required' });
     return;
   }
 
-  try {
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${key}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM }] },
-          contents: [{ role: 'user', parts: [{ text: message }] }],
-          generationConfig: { temperature: 0.7, maxOutputTokens: 800 },
-        }),
-      }
-    );
-    const data = await r.json();
-    if (!r.ok) {
-      res.status(502).json({ error: (data && data.error && data.error.message) || 'AI request failed' });
+  const contents = contentsFor(message.slice(0, 4000), body && body.history);
+  let lastError = 'AI request failed';
+
+  for (const model of MODELS) {
+    let out;
+    try {
+      out = await ask(model, key, contents);
+    } catch (e) {
+      lastError = 'chat failed: ' + (e && e.message ? e.message : 'unknown');
+      continue;
+    }
+    if (out.ok) {
+      res.status(200).json({ reply: out.reply, model });
       return;
     }
-    const parts =
-      (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
-    const reply = parts.map((p) => p.text || '').join('').trim();
-    if (!reply) {
-      res.status(502).json({ error: 'empty answer from the model' });
-      return;
-    }
-    res.status(200).json({ reply });
-  } catch (e) {
-    res.status(500).json({ error: 'chat failed: ' + (e && e.message ? e.message : 'unknown') });
+    lastError = out.error;
+    const retired =
+      out.status === 404 ||
+      /no longer available|not found|not supported|deprecated|invalid model/i.test(String(out.error));
+    if (!retired) break;
   }
+
+  res.status(502).json({ error: lastError });
 }
