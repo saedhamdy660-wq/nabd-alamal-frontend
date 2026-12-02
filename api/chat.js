@@ -23,10 +23,28 @@ const MIN_SLICE_MS = 4000;
 
 const SYSTEM =
   process.env.CHAT_SYSTEM ||
-  'أنت "مساعد واهب"، المساعد الذكي لتطبيق نبض الأمل، منصة مصرية للتبرع بالدم والأدوية ومراكز الدم. ' +
+  'أنت "مساعد واهب"، المساعد الذكي لتطبيق واهب، منصة مصرية للتبرع بالدم والأدوية ومراكز الدم. ' +
   'أجب بالعربية المصرية البسيطة، بإجابة مفيدة ومباشرة وقصيرة بدون حشو. ' +
   'لو السؤال عن التبرع بالدم أو فصائل الدم اشرح ببساطة، ولو السؤال طبي خطير انصحه يستشير دكتور. ' +
   'لو السؤال خارج التطبيق أجب عليه عادي.';
+
+// Browser calls (the web build or "flutter run -d chrome") need CORS.
+// Only this app's own origins are allowed, so the key cannot be used from other sites.
+const ALLOWED_ORIGINS = ['https://nabd-alamal-frontend.vercel.app'];
+
+function applyCors(req, res) {
+  const origin = String((req.headers && req.headers.origin) || '');
+  const ok =
+    ALLOWED_ORIGINS.indexOf(origin) !== -1 ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (origin && ok) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Max-Age', '86400');
+  }
+}
 
 function contentsFor(message, history) {
   const out = [];
@@ -90,6 +108,11 @@ function worthAnotherTry(status, message) {
 }
 
 export default async function handler(req, res) {
+  applyCors(req, res);
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
