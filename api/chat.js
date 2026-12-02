@@ -7,7 +7,7 @@
 //   CHAT_MODEL  = comma separated model list, the first one that answers is used
 //   CHAT_SYSTEM = system prompt override
 
-// All four are on Google's free tier. A busy or retired model falls through to the next.
+// All four are on Google's free tier. A busy, stalled or retired model falls through to the next.
 const DEFAULT_MODELS =
   'gemini-3.8-flash,gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-flash-latest';
 
@@ -16,16 +16,17 @@ const MODELS = String(process.env.CHAT_MODEL || DEFAULT_MODELS)
   .map((m) => m.trim())
   .filter(Boolean);
 
+// Whole request budget and per-model slice.
+const TOTAL_BUDGET_MS = 25000;
+const PER_MODEL_MS = 11000;
+const MIN_SLICE_MS = 4000;
+
 const SYSTEM =
   process.env.CHAT_SYSTEM ||
   'أنت "مساعد واهب"، المساعد الذكي لتطبيق نبض الأمل، منصة مصرية للتبرع بالدم والأدوية ومراكز الدم. ' +
   'أجب بالعربية المصرية البسيطة، بإجابة مفيدة ومباشرة وقصيرة بدون حشو. ' +
   'لو السؤال عن التبرع بالدم أو فصائل الدم اشرح ببساطة، ولو السؤال طبي خطير انصحه يستشير دكتور. ' +
   'لو السؤال خارج التطبيق أجب عليه عادي.';
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 function contentsFor(message, history) {
   const out = [];
@@ -41,21 +42,32 @@ function contentsFor(message, history) {
   return out;
 }
 
-async function ask(model, key, contents) {
+async function ask(model, key, contents, budgetMs) {
   const url =
     'https://generativelanguage.googleapis.com/v1beta/models/' +
     encodeURIComponent(model) +
     ':generateContent?key=' +
     key;
-  const r = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents,
-      generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
-    }),
-  });
+
+  // A model that stalls must never stall the whole request: abort it and move on.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), budgetMs);
+  let r;
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents,
+        generationConfig: { temperature: 0.7, maxOutputTokens: 1024 },
+      }),
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
   const data = await r.json().catch(() => ({}));
   const cand = (data && data.candidates && data.candidates[0]) || null;
   const parts = (cand && cand.content && cand.content.parts) || [];
@@ -67,11 +79,10 @@ async function ask(model, key, contents) {
   return { ok: r.ok && !!reply, reply, error, status: r.status };
 }
 
-// True when trying the same model again, or a different model, can plausibly work.
+// True when another model (or the same one later) can plausibly answer.
 function worthAnotherTry(status, message) {
   const text = String(message || '');
-  if (status === 404) return true;
-  if (status === 408 || status === 409 || status === 429) return true;
+  if (status === 404 || status === 408 || status === 409 || status === 429) return true;
   if (status >= 500) return true;
   return /no longer available|not found|not supported|deprecated|invalid model|high demand|overloaded|try again later|quota|rate limit/i.test(
     text
@@ -99,34 +110,31 @@ export default async function handler(req, res) {
   }
 
   const contents = contentsFor(message.slice(0, 4000), body && body.history);
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
   let lastError = 'AI request failed';
   let lastStatus = 502;
 
-  // One attempt per model, in order: four models is already four chances,
-  // and staying quick matters more than retrying the same busy model.
   for (const model of MODELS) {
-    for (let attempt = 0; attempt < 1; attempt++) {
-      let out;
-      try {
-        out = await ask(model, key, contents);
-      } catch (e) {
-        lastError = 'chat failed: ' + (e && e.message ? e.message : 'unknown');
-        lastStatus = 502;
-        await sleep(500);
-        continue;
-      }
-      if (out.ok) {
-        res.status(200).json({ reply: out.reply, model });
-        return;
-      }
-      lastError = out.error;
-      lastStatus = out.status === 429 ? 429 : 502;
-      if (!worthAnotherTry(out.status, out.error)) {
-        res.status(502).json({ error: lastError });
-        return;
-      }
-      await sleep(350);
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_SLICE_MS) break;
+    const budget = Math.min(PER_MODEL_MS, remaining);
+
+    let out;
+    try {
+      out = await ask(model, key, contents, budget);
+    } catch (e) {
+      const aborted = e && (e.name === 'AbortError' || /abort/i.test(String(e.message)));
+      lastError = aborted ? 'timeout waiting for ' + model : 'chat failed: ' + (e && e.message ? e.message : 'unknown');
+      lastStatus = 502;
+      continue;
     }
+    if (out.ok) {
+      res.status(200).json({ reply: out.reply, model });
+      return;
+    }
+    lastError = out.error;
+    lastStatus = out.status === 429 ? 429 : 502;
+    if (!worthAnotherTry(out.status, out.error)) break;
   }
 
   res.status(lastStatus).json({ error: lastError });
