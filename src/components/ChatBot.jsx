@@ -51,7 +51,7 @@ export default function ChatBot() {
       id: 1,
       sender: "bot",
       text:
-        "أهلاً بيك في نبض الأمل\nأنا مساعدك الذكي، أقدر أساعدك في طلب الدم، البحث عن متبرع، مراكز الدم، والأدوية.",
+        "أهلاً بيك في واهب\nأنا مساعدك الذكي، أقدر أساعدك في طلب الدم، البحث عن متبرع، مراكز الدم، والأدوية.",
     },
   ]);
 
@@ -236,7 +236,7 @@ export default function ChatBot() {
               : "nabd-chatbot-floating-light"
           }`}
           onClick={() => setOpen(true)}
-          aria-label="فتح مساعد نبض الأمل"
+          aria-label="فتح مساعد واهب"
         >
           <ChatHeartLogo
             size={34}
@@ -264,7 +264,7 @@ export default function ChatBot() {
 
               <div>
                 <strong>
-                  مساعد نبض الأمل
+                  مساعد واهب
                 </strong>
 
                 <span>
