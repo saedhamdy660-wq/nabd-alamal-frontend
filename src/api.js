@@ -4,25 +4,11 @@ const BASE_URL =
 
 function authToken() {
   try {
-    const direct =
-      localStorage.getItem(
-        "nabd_token"
-      );
-
+    const direct = localStorage.getItem("nabd_token");
     if (direct) return direct;
-
-    const raw =
-      localStorage.getItem(
-        "nabd_user"
-      );
-
-    const user = raw
-      ? JSON.parse(raw)
-      : null;
-
-    return user && user.token
-      ? user.token
-      : "";
+    const raw = localStorage.getItem("nabd_user");
+    const user = raw ? JSON.parse(raw) : null;
+    return user && user.token ? user.token : "";
   } catch {
     return "";
   }
@@ -42,9 +28,7 @@ async function request(
           "application/json",
 
         ...(token
-          ? {
-              Authorization: `Bearer ${token}`,
-            }
+          ? { Authorization: `Bearer ${token}` }
           : {}),
       },
 
@@ -77,12 +61,9 @@ async function request(
 
   if (data && data.token) {
     try {
-      localStorage.setItem(
-        "nabd_token",
-        data.token
-      );
+      localStorage.setItem("nabd_token", data.token);
     } catch {
-      // Ignore storage errors
+      // ignore storage errors
     }
   }
 
@@ -771,21 +752,40 @@ const api = {
   // Chat
   // ============================================================
 
-  sendChatMessage: (
+  sendChatMessage: async (
     message,
     userId = ""
-  ) =>
-    request(
-      "/chat",
+  ) => {
+    const res = await fetch(
+      "/api/chat",
       {
         method: "POST",
+
+        headers: {
+          "Content-Type":
+            "application/json",
+        },
 
         body: JSON.stringify({
           message,
           userId,
         }),
       }
-    ),
+    );
+
+    const data = await res
+      .json()
+      .catch(() => ({}));
+
+    if (!res.ok) {
+      throw new Error(
+        data?.error ||
+          `Request failed: ${res.status}`
+      );
+    }
+
+    return data;
+  },
 };
 
 export default api;
