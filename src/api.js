@@ -1,20 +1,51 @@
-import { Geolocation } from "@capacitor/geolocation";
-
 const BASE_URL =
   import.meta.env.VITE_API_URL ||
   "/api";
 
+function authToken() {
+  try {
+    const direct =
+      localStorage.getItem(
+        "nabd_token"
+      );
+
+    if (direct) return direct;
+
+    const raw =
+      localStorage.getItem(
+        "nabd_user"
+      );
+
+    const user = raw
+      ? JSON.parse(raw)
+      : null;
+
+    return user && user.token
+      ? user.token
+      : "";
+  } catch {
+    return "";
+  }
+}
 
 async function request(
   path,
   options = {}
 ) {
+  const token = authToken();
+
   const res = await fetch(
     `${BASE_URL}${path}`,
     {
       headers: {
         "Content-Type":
           "application/json",
+
+        ...(token
+          ? {
+              Authorization: `Bearer ${token}`,
+            }
+          : {}),
       },
 
       ...options,
@@ -42,7 +73,20 @@ async function request(
     );
   }
 
-  return res.json();
+  const data = await res.json();
+
+  if (data && data.token) {
+    try {
+      localStorage.setItem(
+        "nabd_token",
+        data.token
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  return data;
 }
 
 const api = {
@@ -166,6 +210,7 @@ const api = {
 
   // ============================================================
   // إرسال طلب تبرع مباشر لمتبرع
+  // مع تحديد المستشفى من صاحب الطلب
   // ============================================================
 
   createDonationRequest: (
@@ -186,6 +231,7 @@ const api = {
       }
     ),
 
+  // قبول أو رفض طلب التبرع
   respondToDonationRequest: (
     id,
     donorId,
@@ -203,6 +249,7 @@ const api = {
       }
     ),
 
+  // تحديث مرحلة التبرع
   updateDonationProgress: (
     id,
     donorId,
@@ -435,6 +482,7 @@ const api = {
       `/medicines/${id}`
     ),
 
+  // طلب دواء مرتبط بالمستخدم الحالي
   requestMedicine: (
     id,
     userId
@@ -450,6 +498,7 @@ const api = {
       }
     ),
 
+  // إلغاء طلب دواء مرتبط بالمستخدم الحالي
   cancelMedicineRequest: (
     id,
     userId
@@ -474,21 +523,25 @@ const api = {
   // Medical Entities
   // ============================================================
 
+  // جميع الجهات الطبية المعتمدة
   getMedicalEntities: () =>
     request(
       "/medical/entities"
     ),
 
+  // المستشفيات المعتمدة فقط
   getMedicalHospitals: () =>
     request(
       "/medical/entities/hospitals"
     ),
 
+  // الصيدليات المعتمدة فقط
   getMedicalPharmacies: () =>
     request(
       "/medical/entities/pharmacies"
     ),
 
+  // مراكز / بنوك الدم المعتمدة فقط
   getMedicalBloodCenters: () =>
     request(
       "/medical/entities/blood-centers"
@@ -498,6 +551,7 @@ const api = {
   // Medical Join Requests
   // ============================================================
 
+  // إرسال طلب انضمام لجهة طبية جديدة
   createMedicalJoinRequest: (
     data
   ) =>
@@ -512,6 +566,7 @@ const api = {
       }
     ),
 
+  // جلب طلبات انضمام الجهات الطبية
   getMedicalJoinRequests: ({
     status = "",
     type = "",
@@ -545,6 +600,7 @@ const api = {
     );
   },
 
+  // جلب طلب انضمام محدد
   getMedicalJoinRequest: (
     id
   ) =>
@@ -552,6 +608,7 @@ const api = {
       `/medical/join-requests/${id}`
     ),
 
+  // الموافقة على طلب انضمام
   approveMedicalJoinRequest: (
     id
   ) =>
@@ -562,6 +619,7 @@ const api = {
       }
     ),
 
+  // رفض طلب انضمام
   rejectMedicalJoinRequest: (
     id,
     rejectionReason = ""
@@ -581,6 +639,7 @@ const api = {
   // Medical Entity Requests
   // ============================================================
 
+  // جلب كل الطلبات الخاصة بالجهة الطبية
   getMedicalEntityRequests: (
     entityType,
     entityId
@@ -589,6 +648,7 @@ const api = {
       `/medical/${entityType}/${entityId}/requests`
     ),
 
+  // جلب طلب طبي واحد
   getMedicalEntityRequest: (
     entityType,
     entityId,
@@ -598,6 +658,7 @@ const api = {
       `/medical/${entityType}/${entityId}/requests/${requestId}`
     ),
 
+  // تحديث حالة الطلب من الجهة الطبية
   updateMedicalRequestStatus: (
     entityType,
     entityId,
@@ -710,40 +771,21 @@ const api = {
   // Chat
   // ============================================================
 
-  sendChatMessage: async (
+  sendChatMessage: (
     message,
     userId = ""
-  ) => {
-    const res = await fetch(
-      "/api/chat",
+  ) =>
+    request(
+      "/chat",
       {
         method: "POST",
-
-        headers: {
-          "Content-Type":
-            "application/json",
-        },
 
         body: JSON.stringify({
           message,
           userId,
         }),
       }
-    );
-
-    const data = await res
-      .json()
-      .catch(() => ({}));
-
-    if (!res.ok) {
-      throw new Error(
-        data?.error ||
-          `Request failed: ${res.status}`
-      );
-    }
-
-    return data;
-  },
+    ),
 };
 
 export default api;
@@ -751,58 +793,46 @@ export default api;
 export { api };
 
 // ============================================================
-// Current Location - Capacitor
+// Current Location
 // ============================================================
 
-export async function getCurrentLocation() {
-  try {
-    // فحص صلاحية الموقع الحالية
-    let permissions =
-      await Geolocation.checkPermissions();
+export function getCurrentLocation() {
+  return new Promise(
+    (resolve, reject) => {
+      if (
+        !navigator.geolocation
+      ) {
+        reject(
+          new Error(
+            "Geolocation not supported"
+          )
+        );
 
-    // لو الصلاحية غير مسموح بها، نطلبها
-    if (
-      permissions.location !== "granted"
-    ) {
-      permissions =
-        await Geolocation.requestPermissions();
-    }
+        return;
+      }
 
-    // التأكد من أن المستخدم سمح بالموقع
-    if (
-      permissions.location !== "granted"
-    ) {
-      throw new Error(
-        "Location permission denied"
-      );
-    }
+      navigator.geolocation.getCurrentPosition(
+        (pos) =>
+          resolve({
+            lat:
+              pos.coords.latitude,
 
-    // الحصول على الموقع الحالي
-    const position =
-      await Geolocation.getCurrentPosition(
+            lng:
+              pos.coords.longitude,
+          }),
+
+        (err) =>
+          reject(err),
+
         {
-          enableHighAccuracy: true,
+          enableHighAccuracy:
+            true,
+
           timeout: 15000,
+
           maximumAge: 0,
         }
       );
-
-    return {
-      lat:
-        position.coords.latitude,
-
-      lng:
-        position.coords.longitude,
-
-      accuracy:
-        position.coords.accuracy,
-    };
-  } catch (error) {
-    console.error(
-      "Capacitor Geolocation Error:",
-      error
-    );
-
-    throw error;
-  }
+    }
+  );
 }
